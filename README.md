@@ -4,7 +4,7 @@ A small GPT-style language model built from scratch in PyTorch, sized to train o
 
 ## Status
 
-Data preparation, tokenizers and the GPT model are in place. The training loop comes next.
+Data preparation, tokenizers, the GPT model, training with checkpoints, evaluation and text generation are in place.
 
 ## Setup
 
@@ -86,6 +86,67 @@ print(tok.decode(out[0].tolist()))
 model.save("checkpoint.pt"); model = GPT.load("checkpoint.pt")
 ```
 
+## Training
+
+`scripts/train.py` trains on `data/<dataset>/train.txt`, checks validation loss as it goes, and saves checkpoints.
+
+```bash
+python scripts/prepare_data.py                    # once
+python scripts/train.py                           # char-level Tiny Shakespeare, default 4.8M model
+python scripts/train.py --tokenizer bpe --vocab-size 1024
+python scripts/train.py --resume                  # continue an interrupted run
+```
+
+Quick run on a laptop CPU (0.8M parameters, a few minutes):
+
+```bash
+python scripts/train.py --n-layer 4 --n-head 4 --n-embd 128 --block-size 128 --max-iters 1500 --eval-interval 500
+```
+
+On a 4-core CPU this took about 4.5 minutes and reached a validation loss of 1.90 (perplexity 6.7, 2.74 bits per character). Samples already look like a play script with speaker names, though most words are still invented. The default 4.8M model and more steps do much better, but want a GPU or a long CPU run.
+
+What it does:
+
+- AdamW with linear warmup then cosine decay of the learning rate (`--lr`, `--min-lr`, `--warmup-iters`), gradient clipping, and optional gradient accumulation (`--grad-accum`).
+- Every `--eval-interval` steps: estimates train and validation loss on `--eval-iters` random batches, prints validation perplexity and a short text sample, and appends a row to `log.csv`.
+- Picks CUDA, then Apple MPS, then CPU. On CUDA it uses bfloat16 autocast where supported (`--dtype`); `--compile` turns on `torch.compile`.
+- Ctrl+C saves `last.pt` before exiting, so `--resume` picks up where it stopped.
+- At the end, scores the whole validation split with `best.pt` and writes `metrics.json`.
+
+Run `python scripts/train.py --help` for every option. Outputs go to `checkpoints/<dataset>-<tokenizer>/` (git-ignored), or `--out-dir`:
+
+| File             | Contents                                                       |
+|------------------|----------------------------------------------------------------|
+| `best.pt`        | checkpoint with the lowest validation loss                     |
+| `last.pt`        | checkpoint at the latest evaluation, used by `--resume`        |
+| `tokenizer.json` | the tokenizer trained on `train.txt` (also stored in each checkpoint) |
+| `log.csv`        | step, train loss, val loss, val perplexity, learning rate, time |
+| `metrics.json`   | final full-split validation loss, perplexity and bits per character |
+
+A checkpoint holds the model config and weights, the tokenizer, the optimizer state, the step and the run's arguments, so it is all `generate.py` and `evaluate.py` need. `GPT.load` also reads it.
+
+## Evaluation
+
+```bash
+python scripts/evaluate.py --checkpoint checkpoints/shakespeare-char/best.pt
+python scripts/evaluate.py --checkpoint ... --text-file some_other.txt --max-tokens 50000
+```
+
+It scores the text in consecutive, non-overlapping windows so every token is predicted once, and reports:
+
+- **loss**: mean cross-entropy per token, in nats.
+- **perplexity**: `exp(loss)`; roughly, how many tokens the model is choosing between at each step. Lower is better. A model guessing uniformly over 65 characters scores 65.
+- **bits per character**: the same loss measured per character of text. Perplexity depends on the tokenizer, so use this to compare a char run with a BPE run.
+
+## Generating text
+
+```bash
+python scripts/generate.py --checkpoint checkpoints/shakespeare-char/best.pt --prompt "ROMEO:"
+python scripts/generate.py --checkpoint ... --num-samples 3 --max-new-tokens 300 --temperature 0.7 --top-k 20 --seed 1
+```
+
+`--temperature` below 1 makes output more predictable and above 1 more varied; 0 always picks the most likely token. `--top-k` samples only from the k most likely tokens (0 turns it off).
+
 ## Tests
 
 ```bash
@@ -93,7 +154,7 @@ pip install pytest
 python -m pytest tests
 ```
 
-The tests check tokenizer round trips, the causal mask, that the model can overfit a tiny batch, generation and save/load. They run in a few seconds on a CPU.
+The tests check tokenizer round trips, the causal mask, that the model can overfit a tiny batch, generation and save/load, the learning rate schedule, that full-split evaluation matches the model's loss, and a tiny end-to-end run of training, resuming, evaluation and generation. They run in under 10 seconds on a CPU.
 
 ## Layout
 
@@ -102,12 +163,19 @@ The tests check tokenizer round trips, the causal mask, that the model can overf
 ├── README.md
 ├── requirements.txt
 ├── scripts/
-│   └── prepare_data.py
+│   ├── prepare_data.py
+│   ├── train.py         # training loop
+│   ├── evaluate.py      # loss / perplexity of a checkpoint
+│   └── generate.py      # sample text from a checkpoint
 ├── slm/
 │   ├── __init__.py
+│   ├── checkpoint.py    # save / load training checkpoints
+│   ├── data.py          # tokenize splits, sample batches
+│   ├── evaluate.py      # loss estimates and full-split perplexity
 │   ├── model.py         # GPT model
 │   └── tokenizer.py     # character and BPE tokenizers
 └── tests/
     ├── test_model.py
-    └── test_tokenizer.py
+    ├── test_tokenizer.py
+    └── test_train.py
 ```
