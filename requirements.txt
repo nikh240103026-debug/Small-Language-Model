@@ -1,0 +1,9 @@
+# Core
+torch>=2.2
+numpy>=1.26
+
+# Tokenization (optional, used for BPE experiments later)
+tiktoken>=0.7
+
+# Utilities
+tqdm>=4.66
