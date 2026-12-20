@@ -161,7 +161,11 @@ def _merge(ids: list[int], pair: tuple[int, int], new_id: int) -> list[int]:
 
 
 def load_tokenizer(path: str | Path) -> CharTokenizer | BPETokenizer:
-    d = json.loads(Path(path).read_text(encoding="utf-8"))
+    return tokenizer_from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def tokenizer_from_dict(d: dict) -> CharTokenizer | BPETokenizer:
+    """Rebuild a tokenizer from its ``to_dict()`` form (as stored in checkpoints)."""
     kinds = {"char": CharTokenizer, "bpe": BPETokenizer}
     if d.get("kind") not in kinds:
         raise ValueError(f"unknown tokenizer kind: {d.get('kind')!r}")
